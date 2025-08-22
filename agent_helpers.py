@@ -11,15 +11,15 @@ import aiohttp
 import fitz
 from bs4 import BeautifulSoup
 from curl_cffi.requests import AsyncSession
-from openai import AsyncAzureOpenAI, Timeout
+from openai import AsyncOpenAI, Timeout
 
 from agent_config import Settings, PROMPTS, log
 
 # --------------------------------------------------------------------------- #
 # 1.  API Clients, Wrappers & Caching
 # --------------------------------------------------------------------------- #
-_chat_client: Optional[AsyncAzureOpenAI] = None
-_embedding_client: Optional[AsyncAzureOpenAI] = None
+_chat_client: Optional[AsyncOpenAI] = None
+_embedding_client: Optional[AsyncOpenAI] = None
 
 class _Cache(dict):
     def __init__(self, cap: int = 10_000): super().__init__(); self.cap = cap
@@ -30,21 +30,77 @@ class _Cache(dict):
 EMBED_CACHE = _Cache(50_000)
 CONTENT_CACHE = _Cache(2_000)
 
-def get_chat_client() -> AsyncAzureOpenAI:
+def get_chat_client() -> AsyncOpenAI:
     global _chat_client
     if _chat_client is None:
-        log.debug("Initializing Azure Chat Client...")
-        _chat_client = AsyncAzureOpenAI(api_key=Settings.AZURE_CHAT_API_KEY, api_version=Settings.AZURE_API_VERSION, azure_endpoint=Settings.AZURE_CHAT_ENDPOINT, timeout=Timeout(Settings.CLIENT_TIMEOUT), max_retries=Settings.CLIENT_MAX_RETRIES)
+        log.debug("Initializing OpenAI Chat Client...")
+        
+        # Determine if we should use Azure or generic OpenAI
+        if Settings.AZURE_CHAT_ENDPOINT and Settings.AZURE_CHAT_API_KEY:
+            # Azure OpenAI configuration
+            log.debug("Using Azure OpenAI configuration")
+            _chat_client = AsyncOpenAI(
+                api_key=Settings.AZURE_CHAT_API_KEY,
+                base_url=Settings.AZURE_CHAT_ENDPOINT,
+                api_version=Settings.AZURE_API_VERSION,
+                timeout=Timeout(Settings.CLIENT_TIMEOUT),
+                max_retries=Settings.CLIENT_MAX_RETRIES
+            )
+        elif Settings.OPENAI_API_KEY:
+            # Generic OpenAI-compatible API configuration
+            log.debug("Using generic OpenAI-compatible API configuration")
+            client_kwargs = {
+                "api_key": Settings.OPENAI_API_KEY,
+                "timeout": Timeout(Settings.CLIENT_TIMEOUT),
+                "max_retries": Settings.CLIENT_MAX_RETRIES
+            }
+            if Settings.OPENAI_API_BASE:
+                client_kwargs["base_url"] = Settings.OPENAI_API_BASE
+            _chat_client = AsyncOpenAI(**client_kwargs)
+        else:
+            raise ValueError("No valid API configuration found. Please set either Azure OpenAI or generic OpenAI environment variables.")
+    
     return _chat_client
 
-def get_embedding_client() -> AsyncAzureOpenAI:
+def get_embedding_client() -> AsyncOpenAI:
     global _embedding_client
     if _embedding_client is None:
-        log.debug("Initializing Azure Embedding Client...")
-        _embedding_client = AsyncAzureOpenAI(api_key=Settings.AZURE_EMBEDDING_API_KEY, api_version=Settings.AZURE_API_VERSION, azure_endpoint=Settings.AZURE_EMBEDDING_ENDPOINT, timeout=Timeout(Settings.CLIENT_TIMEOUT), max_retries=Settings.CLIENT_MAX_RETRIES)
+        log.debug("Initializing OpenAI Embedding Client...")
+        
+        # Determine if we should use Azure or generic OpenAI
+        if Settings.AZURE_EMBEDDING_ENDPOINT and Settings.AZURE_EMBEDDING_API_KEY:
+            # Azure OpenAI configuration
+            log.debug("Using Azure OpenAI embedding configuration")
+            _embedding_client = AsyncOpenAI(
+                api_key=Settings.AZURE_EMBEDDING_API_KEY,
+                base_url=Settings.AZURE_EMBEDDING_ENDPOINT,
+                api_version=Settings.AZURE_API_VERSION,
+                timeout=Timeout(Settings.CLIENT_TIMEOUT),
+                max_retries=Settings.CLIENT_MAX_RETRIES
+            )
+        elif Settings.OPENAI_API_KEY:
+            # Generic OpenAI-compatible API configuration
+            log.debug("Using generic OpenAI-compatible API configuration for embeddings")
+            client_kwargs = {
+                "api_key": Settings.OPENAI_API_KEY,
+                "timeout": Timeout(Settings.CLIENT_TIMEOUT),
+                "max_retries": Settings.CLIENT_MAX_RETRIES
+            }
+            if Settings.OPENAI_API_BASE:
+                client_kwargs["base_url"] = Settings.OPENAI_API_BASE
+            _embedding_client = AsyncOpenAI(**client_kwargs)
+        else:
+            raise ValueError("No valid embedding API configuration found. Please set either Azure OpenAI or generic OpenAI environment variables.")
+    
     return _embedding_client
 
-async def a_chat(messages: List[Dict[str, Any]], model: str = Settings.AZURE_DEPLOYMENT, temp: float = 0.5, max_tokens: int = 1024) -> str:
+async def a_chat(messages: List[Dict[str, Any]], model: str = None, temp: float = 0.5, max_tokens: int = 1024) -> str:
+    # Determine which model to use based on configuration
+    if model is None:
+        if Settings.AZURE_CHAT_ENDPOINT and Settings.AZURE_CHAT_API_KEY:
+            model = Settings.AZURE_DEPLOYMENT
+        else:
+            model = Settings.OPENAI_MODEL
     log.debug(f"Sending chat request to model '{model}' with {len(messages)} messages. Max tokens: {max_tokens}")
     client = get_chat_client()
     try:
@@ -55,9 +111,17 @@ async def a_chat(messages: List[Dict[str, Any]], model: str = Settings.AZURE_DEP
         log.error(f"Chat request failed: {e}")
         return f"Error: Could not get response from language model. {e}"
 
-async def a_embed_batch(texts: List[str], model: str = Settings.AZURE_EMBEDDING_DEPLOYMENT) -> List[Optional[List[float]]]:
+async def a_embed_batch(texts: List[str], model: str = None) -> List[Optional[List[float]]]:
     if not texts: return []
-    log.debug(f"Sending batch embedding request for {len(texts)} texts.")
+    
+    # Determine which model to use based on configuration
+    if model is None:
+        if Settings.AZURE_EMBEDDING_ENDPOINT and Settings.AZURE_EMBEDDING_API_KEY:
+            model = Settings.AZURE_EMBEDDING_DEPLOYMENT
+        else:
+            model = Settings.OPENAI_EMBEDDING_MODEL
+    
+    log.debug(f"Sending batch embedding request for {len(texts)} texts using model '{model}'.")
     client = get_embedding_client()
     try:
         truncated_texts = [t[:Settings.MAX_EMBED_CHARS] for t in texts]
@@ -68,7 +132,7 @@ async def a_embed_batch(texts: List[str], model: str = Settings.AZURE_EMBEDDING_
         log.error(f"Batch embedding request failed for {len(texts)} texts: {e}")
         return [None] * len(texts)
 
-async def a_embed(text: str, model: str = Settings.AZURE_EMBEDDING_DEPLOYMENT) -> Optional[List[float]]:
+async def a_embed(text: str, model: str = None) -> Optional[List[float]]:
     results = await a_embed_batch([text], model=model)
     return results[0] if results and results[0] is not None else None
 
@@ -82,7 +146,14 @@ async def parse_pdf_with_gpt4o(pdf_bytes: bytes) -> str:
         messages = [{"role": "user","content": [dict(PROMPTS.PDF_OCR[0]), dict(PROMPTS.PDF_OCR[1])]}]
         messages[0]['content'][1]['image_url']['url'] = f"data:application/pdf;base64,{base64_pdf}"
         
-        extracted_text = await a_chat(messages, model=Settings.AZURE_DEPLOYMENT, temp=0.05, max_tokens=4000)
+        # Use dynamic model selection
+        model = None
+        if Settings.AZURE_CHAT_ENDPOINT and Settings.AZURE_CHAT_API_KEY:
+            model = Settings.AZURE_DEPLOYMENT
+        else:
+            model = Settings.OPENAI_MODEL
+        
+        extracted_text = await a_chat(messages, model=model, temp=0.05, max_tokens=4000)
         if "Error:" in extracted_text: log.error(f"Multimodal model failed to parse PDF: {extracted_text}"); return ""
         log.info(f"Successfully extracted {len(extracted_text)} characters from PDF using multimodal model.")
         return extracted_text
@@ -106,8 +177,15 @@ async def parse_pdf_bytes(pdf_bytes: bytes) -> str:
     if len(fitz_text) < Settings.PDF_MIN_TEXT_LENGTH_FALLBACK:
         if not fitz_text: log.info("PyMuPDF extracted no text, initiating multimodal model fallback.")
         else: log.info(f"PyMuPDF extracted only {len(fitz_text)} chars (threshold: {Settings.PDF_MIN_TEXT_LENGTH_FALLBACK}). This might be a scanned PDF. Initiating multimodal model fallback.")
-        if "gpt-4o" not in Settings.AZURE_DEPLOYMENT.lower():
-            log.error(f"Cannot use PDF parsing fallback. Your configured deployment '{Settings.AZURE_DEPLOYMENT}' does not appear to be 'gpt-4o'. Returning PyMuPDF result.")
+        # Check if we have a multimodal model available
+        multimodal_model = None
+        if Settings.AZURE_CHAT_ENDPOINT and Settings.AZURE_CHAT_API_KEY:
+            multimodal_model = Settings.AZURE_DEPLOYMENT
+        else:
+            multimodal_model = Settings.OPENAI_MODEL
+        
+        if "gpt-4o" not in multimodal_model.lower():
+            log.error(f"Cannot use PDF parsing fallback. Your configured model '{multimodal_model}' does not appear to be 'gpt-4o'. Returning PyMuPDF result.")
             return fitz_text
         gpt4o_text = await parse_pdf_with_gpt4o(pdf_bytes)
         if len(gpt4o_text) > len(fitz_text) + 100:

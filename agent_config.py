@@ -10,6 +10,7 @@ dotenv.load_dotenv()
 # --------------------------------------------------------------------------- #
 class Settings:
     # --- MODEL & API ---
+    # Azure OpenAI specific configuration
     AZURE_CHAT_ENDPOINT        = os.getenv("AZURE_CHAT_ENDPOINT")
     AZURE_CHAT_API_KEY         = os.getenv("AZURE_CHAT_API_KEY")
     AZURE_DEPLOYMENT           = os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-4o")
@@ -17,10 +18,16 @@ class Settings:
     AZURE_EMBEDDING_API_KEY    = os.getenv("AZURE_EMBEDDING_API_KEY")
     AZURE_EMBEDDING_DEPLOYMENT = os.getenv("AZURE_EMBEDDING_DEPLOYMENT")
     AZURE_API_VERSION          = os.getenv("AZURE_OPENAI_API_VERSION", "2023-07-01-preview")
+    
+    # Generic OpenAI-compatible API configuration
+    OPENAI_API_KEY             = os.getenv("OPENAI_API_KEY")
+    OPENAI_API_BASE            = os.getenv("OPENAI_API_BASE")
+    OPENAI_MODEL               = os.getenv("OPENAI_MODEL", "gpt-4o")
+    OPENAI_EMBEDDING_MODEL     = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
 
     CLIENT_TIMEOUT             = 30.0 # seconds
     CLIENT_MAX_RETRIES         = 3    # Number of retries for API calls
-    EMBEDDING_BATCH_SIZE       = 16   # Azure's limit for text-embedding-ada-002
+    EMBEDDING_BATCH_SIZE       = 16   # Common limit for text embedding models
 
     # --- SEARCH ---
     SEARX_URL                  = os.getenv("SEARX_URL", "http://127.0.0.1:8080/search?q=")
